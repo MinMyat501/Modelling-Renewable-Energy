@@ -1,0 +1,1269 @@
+---
+title: "Code3"
+author: "Min Myat"
+date: "2026-02-28"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Load Libraries
+```{r}
+library(dplyr)
+library(tidyr)
+library(tidyverse)
+library(lubridate)
+library(zoo)
+library(caret)
+library(stringr)
+library(ggplot2)
+library(reshape2)
+library(factoextra)
+library(purrr)
+library(tseries)
+library(forecast)
+library(stats)
+library(vars)
+library(tsibble)
+install.packages("tsibble")
+install.packages("fable")
+library(fable)
+install.packages("ffp2")
+
+```
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(lubridate)
+library(ggplot2)
+library(forecast)
+```
+
+## Load Dataset
+```{r}
+
+df_energy <- read.csv("~/Dissertation/ninja_pv_wind_profiles_singleindex.csv")
+weather_data <- read.csv("~/Dissertation/weather_data.csv")
+```
+
+```{r}
+energy_de <- df_energy %>%
+  dplyr::select(time,
+                DE_pv_national_current,
+                DE_wind_national_current) %>%
+          rename(datetime = time,
+            pv = DE_pv_national_current,
+          wind = DE_wind_national_current)
+
+weather_de <- weather_data %>%
+  dplyr:: select(utc_timestamp,
+                 DE_temperature,
+                 DE_radiation_direct_horizontal,
+                 DE_radiation_diffuse_horizontal) %>%
+          rename(datetime= utc_timestamp,
+                temperature = DE_temperature,
+                rad_direct = DE_radiation_direct_horizontal,
+                rad_diffuse = DE_radiation_diffuse_horizontal)
+```
+
+```{r}
+nrow(energy_de)
+nrow(weather_de)
+range(energy_de$datetime)
+range(weather_de$datetime)
+
+```
+
+```{r}
+combined_hourly <- inner_join(energy_de, weather_de, by = "datetime")
+nrow(combined_hourly)
+```
+
+```{r}
+combined_hourly <- combined_hourly %>%
+  mutate(datetime = ymd_hms(datetime))
+```
+
+```{r}
+daily_de <- combined_hourly %>%
+  mutate(date = as.Date(datetime)) %>%
+  group_by(date) %>%
+  summarise(
+    pv = sum(pv, na.rm = TRUE),
+    wind = sum(wind, na.rm = TRUE),
+    temperature = mean(temperature, na.rm = TRUE),
+    rad_direct = sum(rad_direct, na.rm = TRUE),
+    rad_diffuse = sum(rad_diffuse, na.rm = TRUE)
+  )
+
+
+monthly_de <- combined_hourly %>%
+  mutate(month = floor_date(datetime, "month")) %>%
+  group_by(month) %>%
+  summarise(
+    pv = sum(pv, na.rm = TRUE),
+    wind = sum(wind, na.rm = TRUE),
+    temperature = mean(temperature, na.rm = TRUE),
+    rad_direct = sum(rad_direct, na.rm = TRUE),
+    rad_diffuse = sum(rad_diffuse, na.rm = TRUE)
+  )
+
+yearly_de <- combined_hourly %>%
+  mutate(year = year(datetime)) %>%
+  group_by(year) %>%
+  summarise(
+    pv = sum(pv, na.rm = TRUE),
+    wind = sum(wind, na.rm = TRUE),
+    temperature = mean(temperature, na.rm = TRUE),
+    rad_direct = sum(rad_direct, na.rm = TRUE),
+    rad_diffuse = sum(rad_diffuse, na.rm = TRUE)
+  )
+```
+
+```{r}
+class(daily_de)
+str(daily_de)
+```
+##Daily Analysis
+
+```{r}
+pv_daily_ts <- ts(daily_de$pv, frequency = 365)
+wind_daily_ts <- ts(daily_de$wind, frequency = 365)
+temp_daily_ts <- ts(daily_de$temperature, frequency = 365)
+radD_daily_ts <- ts(daily_de$rad_direct, frequency = 365)
+radF_daily_ts <- ts(daily_de$rad_diffuse, frequency = 365)
+
+pv_daily_stl <- stl(pv_daily_ts, s.window = "periodic")
+plot(pv_daily_stl)
+
+wind_daily_stl <- stl(wind_daily_ts, s.window = "periodic")
+plot(wind_daily_stl)
+#strong seasonality
+```
+
+```{r}
+acf(pv_daily_ts)
+acf(wind_daily_ts)
+```
+```{r}
+pacf(pv_daily_ts)
+pacf(wind_daily_ts)
+```
+
+
+
+```{r}
+library(forecast)
+
+seasonal_strength_pv <- 1 - var(pv_daily_stl$time.series[, "remainder"]) /
+                             var(pv_daily_stl$time.series[, "seasonal"] +
+                                 pv_daily_stl$time.series[, "remainder"])
+#daily pv is strong seasonality
+```
+
+```{r}
+adf.test(pv_daily_ts)
+adf.test(wind_daily_ts)
+#stationary
+```
+
+```{r}
+
+
+```
+
+```{r}
+ccf(pv_daily_ts, radD_daily_ts, lag.max = 30)
+ccf(pv_daily_ts, radF_daily_ts, lag.max = 30)
+ccf(pv_daily_ts, temp_daily_ts, lag.max = 30)
+```
+
+```{r}
+kpss.test(pv_daily_ts)
+
+```
+
+```{r}
+cor_matrix_daily <- cor(
+  daily_de[, c("pv", "wind", "temperature",
+               "rad_direct", "rad_diffuse")],
+  use = "complete.obs"
+)
+
+round(cor_matrix_daily, 3)
+```
+```{r}
+library(car)
+pv_lm <- lm(pv ~ rad_direct + rad_diffuse + temperature,
+            data = daily_de)
+
+vif(pv_lm)
+```
+
+
+#ARIMAX(daily)
+```{r}
+library(forecast)
+
+xreg_daily <- cbind(
+  daily_de$temperature,
+  daily_de$rad_direct,
+  daily_de$rad_diffuse
+)
+
+colnames(xreg_daily) <- c("temperature", "rad_direct", "rad_diffuse")
+
+pv_arimax <- auto.arima(
+  pv_daily_ts,
+  xreg = xreg_daily,
+  seasonal = TRUE
+)
+
+summary(pv_arimax)
+```
+
+
+```{r}
+h <- 365
+recent_days <- 5 * 365
+n <- length(pv_daily_ts)
+
+future_xreg <- tail(xreg_daily, 365)
+colnames(future_xreg) <- colnames(xreg_daily)
+
+pv_forecast_1y <- forecast(
+  pv_arimax,
+  xreg = future_xreg,
+  h = h,
+  level = c(80, 95)
+)
+
+df_hist <- data.frame(
+  index = (n - recent_days + 1):n,
+  pv = as.numeric(tail(pv_daily_ts, recent_days))
+)
+
+df_fc <- data.frame(
+  index = (n + 1):(n + h),
+  forecast = pmax(as.numeric(pv_forecast_1y$mean), 0),
+  lower80 = pmax(as.numeric(pv_forecast_1y$lower[,1]), 0),
+  upper80 = pmax(as.numeric(pv_forecast_1y$upper[,1]), 0),
+  lower95 = pmax(as.numeric(pv_forecast_1y$lower[,2]), 0),
+  upper95 = pmax(as.numeric(pv_forecast_1y$upper[,2]), 0)
+)
+```
+
+```{r}
+library(ggplot2)
+
+ggplot() +
+  geom_line(data = df_hist, aes(x = index, y = pv), color = "black", linewidth = 0.7) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower95, ymax = upper95),
+              fill = "lightblue", alpha = 0.25) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower80, ymax = upper80),
+              fill = "deepskyblue3", alpha = 0.35) +
+  geom_line(data = df_fc,
+            aes(x = index, y = forecast),
+            color = "blue", linewidth = 1) +
+  labs(
+    title = "1-Year Daily PV Forecast",
+    x = "Day Index",
+    y = "PV Generation (MW)"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+
+```{r}
+cor(daily_de$rad_direct, daily_de$rad_diffuse)
+```
+
+
+#cross validate with expanding window
+```{r}
+n <- length(pv_daily_ts)
+h_test <- 365
+train_size <- n - h_test
+
+pv_train <- pv_daily_ts[1:train_size]
+pv_test  <- pv_daily_ts[(train_size + 1):n]
+
+xreg_train <- xreg_daily[1:train_size, ]
+xreg_test  <- xreg_daily[(train_size + 1):n, ]
+
+pv_arimax_train <- auto.arima(
+  pv_train,
+  xreg = xreg_train,
+  seasonal = TRUE,
+  stepwise = FALSE,
+  approximation = FALSE
+)
+
+pv_forecast_test <- forecast(
+  pv_arimax_train,
+  xreg = xreg_test,
+  h = h_test
+)
+
+accuracy_results <- accuracy(pv_forecast_test, pv_test)
+accuracy_results
+```
+```{r}
+
+```
+
+
+```{r}
+
+```
+
+#monthly
+
+```{r}
+pv_monthly_ts <- ts(monthly_de$pv, frequency = 12)
+wind_monthly_ts <- ts(monthly_de$wind, frequency = 12)
+temp_monthly_ts <- ts(monthly_de$temperature, frequency = 12)
+radD_monthly_ts <- ts(monthly_de$rad_direct, frequency = 12)
+radF_monthly_ts <- ts(monthly_de$rad_diffuse, frequency = 12)
+
+pv_monthly_stl <- stl(pv_monthly_ts, s.window = "periodic")
+plot(pv_monthly_stl)
+
+wind_monthly_stl <- stl(wind_monthly_ts, s.window = "periodic")
+plot(wind_monthly_stl)
+#strong seasonality
+```
+```{r}
+acf(pv_monthly_ts)
+acf(wind_monthly_ts)
+#non-stationary
+```
+
+```{r}
+pacf(pv_monthly_ts)
+pacf(wind_monthly_ts)
+```
+
+```{r}
+seasonal_strength_pv_monthly <- 1 - var(pv_monthly_stl$time.series[, "remainder"]) /
+                             var(pv_monthly_stl$time.series[, "seasonal"] +
+                                 pv_monthly_stl$time.series[, "remainder"])
+#strong seasonality
+
+```
+
+```{r}
+adf.test(pv_monthly_ts)
+adf.test(wind_monthly_ts)
+```
+
+```{r}
+cor_matrix_monthly <- cor(
+  monthly_de[, c("pv", "wind", "temperature",
+               "rad_direct", "rad_diffuse")],
+  use = "complete.obs"
+)
+
+round(cor(monthly_de[, c("pv", "wind", "temperature",
+                         "rad_direct",
+                         "rad_diffuse")]), 3)
+```
+
+
+```{r}
+pv_monthly_log <- log(monthly_de$pv + 1)
+pv_monthly_ts  <- ts(pv_monthly_log, frequency = 12)
+
+xreg_monthly <- cbind(
+  temp = monthly_de$temperature,
+  rad_dir = monthly_de$rad_direct
+)
+
+pv_model <- Arima(
+  pv_monthly_ts,
+  order = c(1,0,0),
+  seasonal = c(0,0,0),
+  xreg = xreg_monthly
+)
+```
+
+```{r}
+future_xreg <- tail(xreg_monthly, 12)
+
+pv_forecast <- forecast(
+  pv_model,
+  xreg = future_xreg,
+  h = 12,
+  level = c(80,95)
+)
+
+
+# Back-transform
+pv_forecast$mean  <- exp(pv_forecast$mean) - 1
+pv_forecast$lower <- exp(pv_forecast$lower) - 1
+pv_forecast$upper <- exp(pv_forecast$upper) - 1
+
+
+```
+
+
+#forecast
+
+```{r}
+n <- length(pv_monthly_ts)
+
+df_hist <- data.frame(
+  index = 1:n,
+  pv = exp(as.numeric(pv_monthly_ts)) - 1
+)
+
+df_fc <- data.frame(
+  index = (n + 1):(n + 12),
+  forecast = as.numeric(pv_forecast$mean),
+  lower80 = as.numeric(pv_forecast$lower[,1]),
+  upper80 = as.numeric(pv_forecast$upper[,1]),
+  lower95 = as.numeric(pv_forecast$lower[,2]),
+  upper95 = as.numeric(pv_forecast$upper[,2])
+)
+
+ggplot() +
+  geom_line(data = df_hist, aes(x = index, y = pv), color = "black", linewidth = 0.8) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower95, ymax = upper95),
+              fill = "lightblue", alpha = 0.25) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower80, ymax = upper80),
+              fill = "deepskyblue3", alpha = 0.35) +
+  geom_line(data = df_fc, aes(x = index, y = forecast), color = "blue", linewidth = 1) +
+  labs(
+    title = "Monthly PV ARIMAX Forecast Fan Chart",
+    x = "Month Index",
+    y = "PV Generation"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+
+
+```{r}
+n <- length(pv_monthly_ts)
+h_test <- 12
+
+train_size <- n - h_test
+
+pv_train <- pv_monthly_ts[1:train_size]
+pv_test  <- pv_monthly_ts[(train_size + 1):n]
+
+xreg_train <- xreg_monthly[1:train_size, ]
+xreg_test  <- xreg_monthly[(train_size + 1):n, ]
+
+pv_model_train <- Arima(
+  pv_train,
+  order = c(1,0,0),
+  seasonal = c(0,0,0),
+  xreg = xreg_train
+)
+
+pv_forecast_test <- forecast(
+  pv_model_train,
+  xreg = xreg_test,
+  h = h_test,
+  level = c(80,95)
+)
+
+# Back-transform
+pv_mean_test <- exp(as.numeric(pv_forecast_test$mean)) - 1
+pv_test_actual <- exp(as.numeric(pv_test)) - 1
+
+accuracy(pv_mean_test, pv_test_actual)
+```
+
+
+#VAR daily
+```{r}
+daily_vars <- daily_de %>%
+  dplyr::select(pv, temperature, rad_direct, rad_diffuse) %>%
+  as.data.frame()
+#all stationary
+```
+
+```{r}
+n <- nrow(daily_vars)
+h_test <- 365
+train_size <- n - h_test
+
+train_data <- daily_vars[1:train_size, ]
+test_data  <- daily_vars[(train_size + 1):n, ]
+```
+
+
+```{r}
+
+lag_selection <- VARselect(train_data, lag.max = 15, type = "const")
+lag_selection$selection
+```
+```{r}
+p_selected <- lag_selection$selection["AIC(n)"]
+p_selected
+```
+
+
+```{r}
+var_model_daily <- VAR(train_data, p = p_selected, type = "const")
+summary(var_model_daily)
+
+roots(var_model_daily)
+```
+#forecast test period
+
+```{r}
+var_fc_daily <- predict(var_model_daily, n.ahead = h_test, ci = 0.95)
+
+pv_fc <- var_fc_daily$fcst$pv
+
+pv_mean_test  <- pmax(as.numeric(pv_fc[, "fcst"]), 0)
+pv_lower_test <- pmax(as.numeric(pv_fc[, "lower"]), 0)
+pv_upper_test <- pmax(as.numeric(pv_fc[, "upper"]), 0)
+
+pv_test_actual <- test_data$pv
+
+accuracy(pv_mean_test, pv_test_actual)
+
+```
+
+
+```{r}
+df_hist <- data.frame(
+  index = 1:n,
+  pv = daily_vars$pv
+)
+
+df_fc_test <- data.frame(
+  index = (train_size + 1):n,
+  forecast = pv_mean_test,
+  lower95 = pv_lower_test,
+  upper95 = pv_upper_test
+)
+
+ggplot() +
+  geom_line(data = df_hist, aes(x = index, y = pv), color = "black", linewidth = 0.6) +
+  geom_ribbon(data = df_fc_test,
+              aes(x = index, ymin = lower95, ymax = upper95),
+              fill = "lightblue", alpha = 0.35) +
+  geom_line(data = df_fc_test,
+            aes(x = index, y = forecast),
+            color = "blue", linewidth = 0.8) +
+  labs(
+    title = "Daily PV VAR Forecast on Test Period",
+    x = "Day Index",
+    y = "PV Generation"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+#VAR daily 2
+```{r}
+daily_vars <- daily_de %>%
+  dplyr::select(pv, temperature, rad_direct, rad_diffuse) %>%
+  as.data.frame()
+
+head(daily_vars)
+summary(daily_vars)
+```
+
+
+```{r}
+# Reserve the last 365 days as the test set
+
+n <- nrow(daily_vars)
+h_test <- 365
+train_size <- n - h_test
+
+train_data <- daily_vars[1:train_size, ]
+test_data  <- daily_vars[(train_size + 1):n, ]
+
+dim(train_data)
+dim(test_data)
+```
+
+```{r}
+pv_ts_full <- ts(daily_vars$pv, frequency = 365)
+
+K <- 2
+
+fourier_full <- fourier(pv_ts_full, K = K)
+
+fourier_train <- fourier_full[1:train_size, , drop = FALSE]
+fourier_test  <- fourier_full[(train_size + 1):n, , drop = FALSE]
+
+colnames(fourier_train) <- paste0("S", 1:ncol(fourier_train))
+colnames(fourier_test)  <- colnames(fourier_train)
+
+head(fourier_train)
+dim(fourier_train)
+dim(fourier_test)
+```
+```{r}
+# Select VAR lag order using training data only
+# Seasonal structure is supplied through exogenous Fourier terms
+
+lag_selection <- VARselect(
+  y = train_data,
+  lag.max = 30,
+  type = "const",
+  exogen = fourier_train
+)
+
+lag_selection$selection
+lag_selection$criteria
+```
+```{r}
+# Use lag chosen by AIC
+
+p_selected <- lag_selection$selection["AIC(n)"]
+p_selected
+```
+```{r}
+# Fit the daily VAR with seasonal exogenous terms
+var_model_daily <- VAR(
+  y = train_data,
+  p = as.numeric(p_selected),
+  type = "const",
+  exogen = fourier_train
+)
+summary(var_model_daily)
+```
+
+
+```{r}
+# Check whether the estimated VAR is stable
+# For a stable VAR, roots should lie inside the unit circle
+
+roots(var_model_daily)
+```
+
+```{r}
+colnames(fourier_train)
+colnames(fourier_test)
+```
+```{r}
+colnames(fourier_train) <- paste0("S", 1:ncol(fourier_train))
+colnames(fourier_test)  <- colnames(fourier_train)
+```
+
+```{r}
+# Forecast the 365-day test period
+# dumvar supplies the future Fourier terms needed for prediction
+
+var_fc_test <- predict(
+  var_model_daily,
+  n.ahead = h_test,
+  ci = 0.95,
+  dumvar = fourier_test
+)
+
+names(var_fc_test$fcst)
+```
+```{r}
+# Extract forecast results for the PV equation
+
+pv_fc_test <- var_fc_test$fcst$pv
+
+pv_mean_test  <- as.numeric(pv_fc_test[, "fcst"])
+pv_lower_test <- as.numeric(pv_fc_test[, "lower"])
+pv_upper_test <- as.numeric(pv_fc_test[, "upper"])
+
+head(pv_mean_test)
+head(pv_lower_test)
+head(pv_upper_test)
+```
+```{r}
+# Optional:
+# Truncate negative forecast values to zero for plotting only
+
+pv_mean_test_plot  <- pmax(pv_mean_test, 0)
+pv_lower_test_plot <- pmax(pv_lower_test, 0)
+pv_upper_test_plot <- pmax(pv_upper_test, 0)
+```
+
+```{r}
+# Compare forecast values with actual PV in the test period
+
+pv_test_actual <- test_data$pv
+
+accuracy(pv_mean_test, pv_test_actual)
+```
+```{r}
+# Prepare historical and forecast data for plotting
+
+df_hist <- data.frame(
+  index = 1:n,
+  pv = daily_vars$pv
+)
+
+df_fc_test <- data.frame(
+  index = (train_size + 1):n,
+  forecast = pv_mean_test_plot,
+  lower95 = pv_lower_test_plot,
+  upper95 = pv_upper_test_plot
+)
+
+head(df_fc_test)
+```
+
+
+```{r}
+ggplot() +
+  geom_line(
+    data = df_hist,
+    aes(x = index, y = pv),
+    color = "black",
+    linewidth = 0.6
+  ) +
+  geom_ribbon(
+    data = df_fc_test,
+    aes(x = index, ymin = lower95, ymax = upper95),
+    fill = "lightblue",
+    alpha = 0.35
+  ) +
+  geom_line(
+    data = df_fc_test,
+    aes(x = index, y = forecast),
+    color = "blue",
+    linewidth = 0.8
+  ) +
+  labs(
+    title = "Daily PV VAR Forecast on Test Period",
+    x = "Day Index",
+    y = "PV Generation"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+15
+```{r}
+# Fourier terms for the full dataset
+# These are used when fitting the final model on all available data
+
+fourier_full_all <- fourier(pv_ts_full, K = K)
+colnames(fourier_full_all) <- paste0("S", 1:ncol(fourier_full_all))
+dim(fourier_full_all)
+
+
+```
+
+16
+```{r}
+lag_selection_full <- VARselect(
+  y = daily_vars,
+  lag.max = 30,
+  type = "const",
+  exogen = fourier_full_all
+)
+
+
+lag_selection_full$selection
+lag_selection_full$criteria
+```
+
+
+17
+```{r}
+p_selected_full <- as.numeric(lag_selection_full$selection["AIC(n)"])
+p_selected_full
+
+var_model_daily_full <- VAR(
+  y = daily_vars,
+  p = p_selected_full,
+  type = "const",
+  exogen = fourier_full_all
+)
+
+summary(var_model_daily_full)
+roots(var_model_daily_full)
+```
+
+18
+```{r}
+# Generate Fourier terms for the next 365 days
+
+h_future <- 365
+
+fourier_future <- fourier(pv_ts_full, K = K, h = h_future)
+colnames(fourier_future) <- colnames(fourier_full_all)
+
+dim(fourier_future)
+head(fourier_future)
+```
+
+19
+```{r}
+var_fc_future <- predict(
+  var_model_daily_full,
+  n.ahead = h_future,
+  ci = 0.95,
+  dumvar = fourier_future
+)
+
+pv_fc_future <- var_fc_future$fcst$pv
+
+pv_mean_future  <- as.numeric(pv_fc_future[, "fcst"])
+pv_lower_future <- as.numeric(pv_fc_future[, "lower"])
+pv_upper_future <- as.numeric(pv_fc_future[, "upper"])
+```
+
+20
+```{r}
+pv_mean_future_plot  <- pmax(pv_mean_future, 0)
+pv_lower_future_plot <- pmax(pv_lower_future, 0)
+pv_upper_future_plot <- pmax(pv_upper_future, 0)
+```
+
+21
+```{r}
+days_5y <- 365 * 5
+hist_start <- max(1, n - days_5y + 1)
+
+df_hist_5y <- data.frame(
+  index = hist_start:n,
+  pv = daily_vars$pv[hist_start:n]
+)
+
+df_fc_future <- data.frame(
+  index = (n + 1):(n + h_future),
+  forecast = pv_mean_future_plot,
+  lower95 = pv_lower_future_plot,
+  upper95 = pv_upper_future_plot
+)
+
+head(df_hist_5y)
+head(df_fc_future)
+
+```
+
+22
+```{r}
+ggplot() +
+  geom_line(
+    data = df_hist_5y,
+    aes(x = index, y = pv),
+    color = "black",
+    linewidth = 0.6
+  ) +
+  geom_ribbon(
+    data = df_fc_future,
+    aes(x = index, ymin = lower95, ymax = upper95),
+    fill = "lightblue",
+    alpha = 0.35
+  ) +
+  geom_line(
+    data = df_fc_future,
+    aes(x = index, y = forecast),
+    color = "blue",
+    linewidth = 0.8
+  ) +
+  labs(
+    title = "1-Year Daily PV VAR Forecast",
+    x = "Day Index",
+    y = "PV Generation"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+  ```
+
+
+#var monthly
+```{r}
+# Monthly variables
+# Use the same monthly weather choice as ARIMAX: exclude rad_diffuse
+monthly_vars <- monthly_de %>%
+  dplyr::select(pv, temperature, rad_direct) %>%
+  as.data.frame()
+```
+```{r}
+df_test_compare <- data.frame(
+  index = (train_size + 1):n,
+  actual = test_data$pv,
+  forecast = pv_mean_test_plot,
+  lower95 = pv_lower_test_plot,
+  upper95 = pv_upper_test_plot
+)
+
+ggplot(df_test_compare, aes(x = index)) +
+  geom_ribbon(aes(ymin = lower95, ymax = upper95),
+              fill = "lightblue", alpha = 0.35) +
+  geom_line(aes(y = actual), color = "black", linewidth = 0.6) +
+  geom_line(aes(y = forecast), color = "blue", linewidth = 0.8) +
+  labs(
+    title = "Daily PV VAR Forecast on Test Period",
+    x = "Day Index",
+    y = "PV Generation"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+
+
+#monthly
+
+```{r}
+#var monthly
+{r}
+# Monthly variables
+# Monthly variables # Use the same monthly weather choice as ARIMAX: exclude rad_diffuse
+
+monthly_vars <- monthly_de %>% dplyr::select(pv, temperature, rad_direct) %>% as.data.frame()
+```
+
+
+```{r}
+
+# Same test period as ARIMAX: last 24 months
+n <- nrow(monthly_vars)
+h <- 12
+
+train_data <- monthly_vars[1:(n - h), ]
+test_data  <- monthly_vars[(n - h + 1):n, ]
+
+# Lag selection on training data only
+lag_selection <- VARselect(train_data, lag.max = 12, type = "const")
+lag_selection$selection
+```
+
+```{r}
+# Use AIC-selected lag
+p_selected <- lag_selection$selection["AIC(n)"]
+
+# Fit VAR on training data
+var_model_monthly <- VAR(train_data, p = p_selected, type = "const")
+summary(var_model_monthly)
+
+# Stability check
+roots(var_model_monthly)
+```
+```{r}
+var_fc_monthly <- predict(var_model_monthly, n.ahead = h_test, ci = 0.95)
+
+pv_fc <- var_fc_monthly$fcst$pv
+
+pv_mean_test  <- pmax(as.numeric(pv_fc[, "fcst"]), 0)
+pv_lower_test <- pmax(as.numeric(pv_fc[, "lower"]), 0)
+pv_upper_test <- pmax(as.numeric(pv_fc[, "upper"]), 0)
+
+pv_test_actual <- test_data$pv
+
+accuracy(pv_mean_test, pv_test_actual)
+```
+
+
+#forecast 1 year
+
+```{r}
+lag_selection_full <- VARselect(monthly_vars, lag.max = 12, type = "const")
+p_selected_full <- lag_selection_full$selection["AIC(n)"]
+
+var_model_monthly_full <- VAR(monthly_vars, p = p_selected_full, type = "const")
+```
+
+
+```{r}
+h_future <- 12
+
+var_fc_future_80 <- predict(var_model_monthly_full, n.ahead = h_future, ci = 0.80)
+var_fc_future_95 <- predict(var_model_monthly_full, n.ahead = h_future, ci = 0.95)
+
+pv_fc80_future <- var_fc_future_80$fcst$pv
+pv_fc95_future <- var_fc_future_95$fcst$pv
+
+pv_mean_future  <- pmax(as.numeric(pv_fc80_future[, "fcst"]), 0)
+pv_lower80_future <- pmax(as.numeric(pv_fc80_future[, "lower"]), 0)
+pv_upper80_future <- pmax(as.numeric(pv_fc80_future[, "upper"]), 0)
+
+pv_lower95_future <- pmax(as.numeric(pv_fc95_future[, "lower"]), 0)
+pv_upper95_future <- pmax(as.numeric(pv_fc95_future[, "upper"]), 0)
+```
+
+```{r}
+df_hist_full <- data.frame(
+  index = 1:n,
+  pv = monthly_vars$pv
+)
+
+df_fc_future <- data.frame(
+  index = (n + 1):(n + h_future),
+  forecast = pv_mean_future,
+  lower80 = pv_lower80_future,
+  upper80 = pv_upper80_future,
+  lower95 = pv_lower95_future,
+  upper95 = pv_upper95_future
+)
+
+ggplot() +
+  geom_line(data = df_hist_full, aes(x = index, y = pv), color = "black", linewidth = 0.8) +
+  geom_ribbon(data = df_fc_future,
+              aes(x = index, ymin = lower95, ymax = upper95),
+              fill = "lightblue", alpha = 0.25) +
+  geom_ribbon(data = df_fc_future,
+              aes(x = index, ymin = lower80, ymax = upper80),
+              fill = "deepskyblue3", alpha = 0.35) +
+  geom_line(data = df_fc_future, aes(x = index, y = forecast), color = "blue", linewidth = 1) +
+  labs(
+    title = "1-Year Monthly PV VAR Forecast Fan Chart",
+    x = "Month Index",
+    y = "PV Generation"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{r}
+var_fc_monthly <- predict(var_model_monthly, n.ahead = h, ci = 0.80)
+pv_fc80 <- var_fc_monthly$fcst$pv
+
+pv_mean  <- pmax(as.numeric(pv_fc80[, "fcst"]), 0)
+pv_lower80 <- pmax(as.numeric(pv_fc80[, "lower"]), 0)
+pv_upper80 <- pmax(as.numeric(pv_fc80[, "upper"]), 0)
+
+# 95% interval separately
+var_fc_monthly_95 <- predict(var_model_monthly, n.ahead = h, ci = 0.95)
+pv_fc95 <- var_fc_monthly_95$fcst$pv
+
+pv_lower95 <- pmax(as.numeric(pv_fc95[, "lower"]), 0)
+pv_upper95 <- pmax(as.numeric(pv_fc95[, "upper"]), 0)
+
+df_fc <- data.frame(
+  index = (n - h + 1):n,
+  forecast = pv_mean,
+  lower80 = pv_lower80,
+  upper80 = pv_upper80,
+  lower95 = pv_lower95,
+  upper95 = pv_upper95
+)
+
+ggplot() +
+  geom_line(data = df_hist, aes(x = index, y = pv), color = "black", linewidth = 0.8) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower95, ymax = upper95),
+              fill = "lightblue", alpha = 0.25) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower80, ymax = upper80),
+              fill = "deepskyblue3", alpha = 0.35) +
+  geom_line(data = df_fc, aes(x = index, y = forecast), color = "blue", linewidth = 1) +
+  labs(
+    title = "Monthly PV VAR Forecast Fan Chart",
+    x = "Month Index",
+    y = "PV Generation"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+#SARIMA
+#monthly
+```{r}
+pv_monthly_ts <- ts(monthly_de$pv, frequency = 12)
+
+```
+
+```{r}
+sarima_monthly <- auto.arima(
+  pv_monthly_ts,
+  seasonal = TRUE,
+  stepwise = FALSE,
+  approximation = FALSE
+)
+
+summary(sarima_monthly)
+```
+```{r}
+h <- 12
+
+sarima_fc <- forecast(
+  sarima_monthly,
+  h = h,
+  level = c(80, 95)
+)
+
+autoplot(sarima_fc) +
+  ggtitle("Monthly PV SARIMA Forecast") +
+  ylab("PV Generation") +
+  xlab("Time")
+```
+```{r}
+n <- length(pv_monthly_ts)
+
+df_hist <- data.frame(
+  index = 1:n,
+  pv = as.numeric(pv_monthly_ts)
+)
+
+df_fc <- data.frame(
+  index = (n + 1):(n + h),
+  forecast = as.numeric(sarima_fc$mean),
+  lower80 = as.numeric(sarima_fc$lower[,1]),
+  upper80 = as.numeric(sarima_fc$upper[,1]),
+  lower95 = as.numeric(sarima_fc$lower[,2]),
+  upper95 = as.numeric(sarima_fc$upper[,2])
+)
+
+ggplot() +
+  geom_line(data = df_hist, aes(x = index, y = pv), color = "black", linewidth = 0.8) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower95, ymax = upper95),
+              fill = "lightblue", alpha = 0.25) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower80, ymax = upper80),
+              fill = "deepskyblue3", alpha = 0.35) +
+  geom_line(data = df_fc, aes(x = index, y = forecast), color = "blue", linewidth = 1) +
+  labs(
+    title = "Monthly PV SARIMA Forecast Fan Chart",
+    x = "Month Index",
+    y = "PV Generation"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{r}
+n <- length(pv_monthly_ts)
+initial_window <- 120
+
+errors <- c()
+actuals <- c()
+forecasts <- c()
+
+for (i in initial_window:(n - 1)) {
+  
+  y_train <- pv_monthly_ts[1:i]
+  y_test  <- pv_monthly_ts[i + 1]
+  
+  fit <- auto.arima(
+    y_train,
+    seasonal = TRUE,
+    stepwise = TRUE,
+    approximation = TRUE
+  )
+  
+  fc <- forecast(fit, h = 1)
+  
+  fc_value <- max(as.numeric(fc$mean), 0)
+  actual_value <- as.numeric(y_test)
+  
+  forecasts <- c(forecasts, fc_value)
+  actuals   <- c(actuals, actual_value)
+  errors    <- c(errors, actual_value - fc_value)
+}
+
+rmse <- sqrt(mean(errors^2, na.rm = TRUE))
+mae  <- mean(abs(errors), na.rm = TRUE)
+mape <- mean(abs(errors / actuals), na.rm = TRUE) * 100
+
+rmse
+mae
+mape
+```
+#monthly wind
+
+```{r}
+wind_monthly_ts <- ts(monthly_de$wind, frequency = 12)
+```
+
+
+```{r}
+wind_sarima <- auto.arima(
+  wind_monthly_ts,
+  seasonal = TRUE,
+  stepwise = FALSE,
+  approximation = FALSE
+)
+
+summary(wind_sarima)
+```
+```{r}
+h <- 12
+
+wind_fc <- forecast(
+  wind_sarima,
+  h = h,
+  level = c(80,95)
+)
+
+wind_fc$mean  <- pmax(wind_fc$mean, 0)
+wind_fc$lower <- pmax(wind_fc$lower, 0)
+wind_fc$upper <- pmax(wind_fc$upper, 0)
+
+
+```
+
+
+```{r}
+n <- length(wind_monthly_ts)
+
+df_hist <- data.frame(
+  index = 1:n,
+  wind = as.numeric(wind_monthly_ts)
+)
+
+df_fc <- data.frame(
+  index = (n + 1):(n + h),
+  forecast = as.numeric(wind_fc$mean),
+  lower80 = as.numeric(wind_fc$lower[,1]),
+  upper80 = as.numeric(wind_fc$upper[,1]),
+  lower95 = as.numeric(wind_fc$lower[,2]),
+  upper95 = as.numeric(wind_fc$upper[,2])
+)
+
+ggplot() +
+  geom_line(data = df_hist, aes(x = index, y = wind), color = "black", linewidth = 0.8) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower95, ymax = upper95),
+              fill = "lightblue", alpha = 0.25) +
+  geom_ribbon(data = df_fc,
+              aes(x = index, ymin = lower80, ymax = upper80),
+              fill = "deepskyblue3", alpha = 0.35) +
+  geom_line(data = df_fc, aes(x = index, y = forecast), color = "blue", linewidth = 1) +
+  labs(
+    title = "Monthly Wind SARIMA Forecast Fan Chart",
+    x = "Month Index",
+    y = "Wind Generation"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+
+```{r}
+n <- length(wind_monthly_ts)
+h_test <- 12
+
+wind_train <- wind_monthly_ts[1:(n - h_test)]
+wind_test  <- wind_monthly_ts[(n - h_test + 1):n]
+
+wind_sarima_train <- auto.arima(
+  wind_train,
+  seasonal = TRUE,
+  stepwise = FALSE,
+  approximation = FALSE
+)
+
+wind_fc_test <- forecast(wind_sarima_train, h = h_test)
+
+wind_fc_test$mean <- pmax(wind_fc_test$mean, 0)
+
+accuracy(wind_fc_test$mean, wind_test)
+```
+
+
+
+
